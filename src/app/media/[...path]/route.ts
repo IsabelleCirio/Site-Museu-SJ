@@ -32,6 +32,7 @@ const TYPES: Record<string, string> = {
   // .mov só toca no Chrome se for H.264/AAC; o ideal é converter para .mp4.
   '.mov': 'video/mp4',
   '.webm': 'video/webm',
+  '.glb': 'model/gltf-binary',
 };
 
 const notFound = () => new NextResponse('Não encontrado', { status: 404 });

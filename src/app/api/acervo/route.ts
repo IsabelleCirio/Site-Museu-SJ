@@ -30,6 +30,7 @@ export async function GET() {
         paisOrigem: true,
         doador: true,
         estadoConservacao: true,
+        modelo3d: true,
         imagem: true,
         imagemCapa: true,
         ordem: true,

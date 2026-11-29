@@ -76,6 +76,7 @@ model Acervo {
   formaAquisicao    String?
   estadoConservacao String?
   imagemCapa        String?
+  modelo3d  String?  @db.Text
   notionId          String?  @unique
 
   usuario Usuario @relation(fields: [usuarioId], references: [id])
@@ -108,6 +109,10 @@ model VideoEspecial {
   ativo     Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  creditos           String? @db.Text
+  creditosAdicionais String? @db.Text
+  duracao            String?
+  producao           String? @db.Text
   usuarioId Int
   usuario   Usuario  @relation(fields: [usuarioId], references: [id])
   notionId  String?  @unique

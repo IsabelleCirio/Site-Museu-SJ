@@ -1,6 +1,7 @@
 'use client';
 
 import { useAdmin } from '@/contexts/AdminContext';
+import { NOTION_MANAGED } from '@/lib/notionManaged';
 import {
   ChevronLeft,
   ChevronRight,
@@ -94,6 +95,8 @@ export default function GallerySection() {
   const [viewingItem, setViewingItem] = useState<AcervoItem | null>(null);
   const [showCarousel, setShowCarousel] = useState(false);
   const { isAdmin, token } = useAdmin();
+  // Acervo é editado no Notion: os botões de editar só aparecem se NOTION_MANAGED for false.
+  const podeEditar = isAdmin && !NOTION_MANAGED;
 
   useEffect(() => {
     const fetchItems = async () => {
@@ -334,7 +337,7 @@ export default function GallerySection() {
             Explore os itens do acervo do Museu Histórico de São José
           </p>
         </div>
-        {isAdmin && (
+        {podeEditar && (
           <button
             type="button"
             onClick={handleAddItem}
@@ -359,7 +362,7 @@ export default function GallerySection() {
               <p className="text-gray-600 mb-4">
                 Adicione itens para começar a construir sua galeria
               </p>
-              {isAdmin && (
+              {podeEditar && (
                 <button
                   type="button"
                   onClick={handleAddItem}
@@ -374,10 +377,13 @@ export default function GallerySection() {
         ) : (
           items
             .filter((it) => {
-              if (!colecaoFilter || colecaoFilter.trim() === '') return true;
+              const filtro = colecaoFilter.trim().toLowerCase();
+              if (!filtro) return true;
+              // A peça pode ter várias coleções ("A, B, C"): compara uma a uma,
+              // para o filtro não casar com pedaços que atravessam a vírgula.
               return (it.colecao || '')
-                .toLowerCase()
-                .includes(colecaoFilter.toLowerCase());
+                .split(',')
+                .some((c) => c.trim().toLowerCase().includes(filtro));
             })
             .map((item) => {
               const currentImage = item.allImages[item.currentImageIndex];
@@ -452,7 +458,7 @@ export default function GallerySection() {
                     )}
 
                     {/* Controles admin */}
-                    {isAdmin && (
+                    {podeEditar && (
                       <div className="absolute top-2 left-2 opacity-0 group-hover:opacity-100 transition-opacity flex gap-1">
                         <button
                           type="button"

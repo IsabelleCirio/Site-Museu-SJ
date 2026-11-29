@@ -11,6 +11,8 @@
  *   npm run sync-notion -- --force   # baixa as imagens de novo
  *   npm run sync-notion -- --clean-legacy
  *       # desativa registros antigos (importados do CSV) que não existem no Notion
+ *   npm run sync-notion -- --check
+ *       # não grava nada: compara o Notion com o banco (colunas, classificações, mídias)
  *
  * Variáveis (.env): NOTION_TOKEN, NOTION_ACERVO_DATABASE_ID,
  * NOTION_VIDEOS_DATABASE_ID e, opcionalmente, MEDIA_DIR
@@ -38,16 +40,21 @@ const prisma = new PrismaClient();
 
 const FORCE = process.argv.includes('--force');
 const CLEAN_LEGACY = process.argv.includes('--clean-legacy');
+const CHECK = process.argv.includes('--check');
 const TARGET = process.argv.slice(2).find((a) => !a.startsWith('--'));
 
 const MEDIA_DIR = path.resolve(process.env.MEDIA_DIR ?? path.join(process.cwd(), 'uploads', 'notion'));
 const IMG_DIR = path.join(MEDIA_DIR, 'acervo');
 const VIDEO_DIR = path.join(MEDIA_DIR, 'videos');
+const MODEL_DIR = path.join(MEDIA_DIR, 'modelos');
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif|avif|tiff?|heic|heif)$/i;
 const VIDEO_EXT = /\.(mp4|webm|mov|m4v)$/i;
+const MODEL_EXT = /\.glb$/i;
 
 // ---------- nomes das colunas no Notion ----------
-// Acervo: iguais aos cabeçalhos do CSV que você já usava.
+// Acervo: iguais aos cabeçalhos do CSV que você já usava, mais as colunas
+// opcionais Descrição, Artista, Localização, Forma de Aquisição e Modelo 3D
+// (só são gravadas se a coluna existir no Notion).
 const ACERVO = {
   nome: 'Nome',
   acervo: 'Acervo',
@@ -64,15 +71,25 @@ const ACERVO = {
   inventario: 'Nº de Inventário',
   periodo: 'Período/Época',
   tecnica: 'Técnica',
+  descricao: 'Descrição',
+  artista: 'Artista',
+  localizacao: 'Localização',
+  formaAquisicao: 'Forma de Aquisição',
+  modelo3d: 'Modelo 3D', // arquivo .glb anexado
 } as const;
 
 // Vídeos: colunas do banco "Metadados - vídeos".
 // "Tipo" e "Ordem" são opcionais: se a coluna não existir, usa 'especial' e a
-// ordem da lista. Créditos, Créditos adicionais, Duração e Produção ainda não
-// são salvos porque o model VideoEspecial não tem campos para eles.
+// ordem da lista. Créditos, Créditos adicionais, Duração e Produção exigem os
+// campos creditos, creditosAdicionais, duracao e producao no model VideoEspecial.
 const VIDEOS = {
+  thumbnail: 'thumbnail', // imagem anexada (ou link)
   titulo: 'Nome',
   descricao: 'Descrição',
+  creditos: 'Créditos',
+  creditosAdicionais: 'Créditos adicionais',
+  duracao: 'Duração',
+  producao: 'Produção',
   tipo: 'Tipo',
   arquivo: 'Arquivos e mídia', // arquivo anexado (preferido)
   url: 'URL', // usado só se não houver arquivo anexado
@@ -126,6 +143,12 @@ function readText(prop: any): string | null {
   }
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
+}
+
+// Como readText, mas devolve undefined quando a coluna não existe no Notion:
+// assim o Prisma não mexe no campo.
+function optText(prop: any): string | null | undefined {
+  return prop === undefined ? undefined : readText(prop);
 }
 
 function readBool(prop: any): boolean {
@@ -238,9 +261,9 @@ async function toWebp(input: Buffer, dest: string) {
   }
 }
 
-async function saveImage(url: string): Promise<string> {
+async function saveImage(url: string, subdir: 'acervo' | 'videos' = 'acervo'): Promise<string> {
   const fileName = `${hashOf(url)}.webp`;
-  const dest = path.join(IMG_DIR, fileName);
+  const dest = path.join(MEDIA_DIR, subdir, fileName);
   if (FORCE || !(await exists(dest))) {
     const res = await download(url);
     let input = Buffer.from(await res.arrayBuffer());
@@ -250,22 +273,56 @@ async function saveImage(url: string): Promise<string> {
     }
     await toWebp(input, dest);
   }
-  return `/media/acervo/${fileName}`;
+  return `/media/${subdir}/${fileName}`;
 }
 
-async function saveVideo(url: string, name: string): Promise<string> {
+// Baixa um arquivo grande (vídeo ou modelo 3D) em streaming, com arquivo
+// temporário: se a conexão cair, não fica arquivo pela metade.
+async function saveFile(url: string, name: string, subdir: 'videos' | 'modelos'): Promise<string> {
   const safe = path.basename(name).replace(/[^\w.\-]+/g, '_');
   const fileName = `${hashOf(url)}-${safe}`;
-  const dest = path.join(VIDEO_DIR, fileName);
+  const dest = path.join(MEDIA_DIR, subdir, fileName);
   if (FORCE || !(await exists(dest))) {
     const res = await download(url, 15 * 60_000);
     if (!res.body) throw new Error('resposta sem corpo');
-    // Grava em arquivo temporário: se a conexão cair, não fica vídeo pela metade.
     const tmp = `${dest}.part`;
     await pipeline(Readable.fromWeb(res.body as any), createWriteStream(tmp));
     await rename(tmp, dest);
   }
-  return `/media/videos/${fileName}`;
+  return `/media/${subdir}/${fileName}`;
+}
+
+const saveVideo = (url: string, name: string) => saveFile(url, name, 'videos');
+
+// Modelo 3D (.glb) da peça. undefined = não mexe no campo (coluna ausente ou falha).
+async function resolveModel(prop: any): Promise<string | null | undefined> {
+  if (prop === undefined) return undefined;
+  if (prop.type === 'files') {
+    const file = readFiles(prop).find((f) => MODEL_EXT.test(new URL(f.url).pathname));
+    if (!file) return null;
+    try {
+      return await saveFile(file.url, file.name, 'modelos');
+    } catch (err) {
+      console.warn(`  ⚠️ modelo 3D "${file.name}" falhou:`, errMsg(err));
+      return undefined;
+    }
+  }
+  return readText(prop); // coluna de texto/URL: guarda como está
+}
+
+// Miniatura do vídeo: imagem anexada (convertida para WebP) ou link.
+async function resolveThumb(prop: any): Promise<string | null | undefined> {
+  if (prop === undefined) return undefined;
+  const file = readFiles(prop).find((f) => IMAGE_EXT.test(new URL(f.url).pathname));
+  if (file) {
+    try {
+      return await saveImage(file.url, 'videos');
+    } catch (err) {
+      console.warn(`  ⚠️ thumbnail "${file.name}" falhou:`, errMsg(err));
+      return undefined;
+    }
+  }
+  return readText(prop);
 }
 
 async function resolveVideo(filesProp: any, urlProp: any): Promise<string | null> {
@@ -309,7 +366,9 @@ async function syncAcervo(adminId: number) {
   if (pages.length === 0) {
     throw new Error('Nenhuma peça retornada; abortando para não desativar o acervo.');
   }
+  console.log(`   ${pages.length} peças encontradas. Baixando fotos (na primeira vez pode levar vários minutos)...`);
   await mkdir(IMG_DIR, { recursive: true });
+  await mkdir(MODEL_DIR, { recursive: true });
 
   const seen: string[] = [];
   let ok = 0;
@@ -327,6 +386,7 @@ async function syncAcervo(adminId: number) {
         continue;
       }
 
+      console.log(`  [${index + 1}/${pages.length}] ${titulo}`);
       const imagens = new Set<string>();
       for (const file of readFiles(prop('arquivos'))) {
         if (!IMAGE_EXT.test(new URL(file.url).pathname)) {
@@ -345,8 +405,9 @@ async function syncAcervo(adminId: number) {
       const { cidadeOrigem, estadoOrigem, paisOrigem } = parseLocalOrigem(readText(prop('local')));
       const { altura, largura, profundidade } = parseDimensoes(readText(prop('dimensoes')));
 
-      // Campos que não vêm do Notion (descricao, artista, localizacao, formaAquisicao)
-      // ficam de fora de propósito: o sync não apaga o que já existir neles.
+      // O banco é um espelho do Notion: tudo que está mapeado é regravado a cada
+      // sincronização. Os campos opcionais (descricao, artista, localizacao,
+      // formaAquisicao e modelo3d) só são gravados se a coluna existir no Notion.
       const data = {
         titulo,
         nome: titulo,
@@ -371,6 +432,11 @@ async function syncAcervo(adminId: number) {
         contextoHistorico: readText(prop('contexto')),
         doador: readText(prop('doador')),
         estadoConservacao: readText(prop('estado')),
+        descricao: optText(prop('descricao')),
+        artista: optText(prop('artista')),
+        localizacao: optText(prop('localizacao')),
+        formaAquisicao: optText(prop('formaAquisicao')),
+        modelo3d: await resolveModel(prop('modelo3d')),
       };
 
       // Peça antiga (importada do CSV) com o mesmo nº de inventário: adota o
@@ -462,11 +528,17 @@ async function syncVideos(adminId: number) {
         continue;
       }
 
+      console.log(`  [${index + 1}/${pages.length}] ${titulo}`);
       const data = {
         titulo,
         descricao: readText(prop('descricao')) ?? '',
+        creditos: readText(prop('creditos')),
+        creditosAdicionais: readText(prop('creditosAdicionais')),
+        duracao: readText(prop('duracao')),
+        producao: readText(prop('producao')),
         tipo: readText(prop('tipo')) ?? 'especial',
         video,
+        thumbnail: await resolveThumb(prop('thumbnail')),
         ordem: readNumber(prop('ordem')) ?? index + 1,
         ativo: readBool(prop('ativo')),
         usuarioId: adminId,
@@ -503,9 +575,120 @@ async function syncVideos(adminId: number) {
   );
 }
 
+// ---------- verificação (--check) ----------
+// Não grava nada. Compara o Notion com o banco para provar que a exportação não
+// perdeu informação e que o site não depende de links do Notion.
+function readValues(prop: any): string[] {
+  if (!prop) return [];
+  if (prop.type === 'multi_select') return prop.multi_select.map((s: any) => s.name as string);
+  const text = readText(prop);
+  return text ? [text] : [];
+}
+
+async function check() {
+  const databaseId = process.env.NOTION_ACERVO_DATABASE_ID;
+  if (!databaseId) throw new Error('NOTION_ACERVO_DATABASE_ID não configurado.');
+
+  const pages = await fetchPages(databaseId);
+  if (pages.length === 0) throw new Error('Nenhuma peça retornada pelo Notion.');
+  const props = (page: (typeof pages)[number]) => page.properties as Record<string, any>;
+  let problems = 0;
+
+  // 1) Colunas que o sync não sabe ler (ficariam vazias no site)
+  console.log(`\n1) Colunas do Notion (${pages.length} peças)`);
+  const SUPPORTED = new Set(['title', 'rich_text', 'select', 'status', 'multi_select', 'number', 'url', 'date', 'checkbox', 'files']);
+  for (const [name, prop] of Object.entries(props(pages[0]))) {
+    const ok = SUPPORTED.has(prop.type);
+    if (!ok) problems++;
+    console.log(`   ${ok ? '✔' : '⚠️ IGNORADA pelo sync'}  ${name} (${prop.type})`);
+  }
+
+  // 2) Quantidade de peças
+  const rows = await prisma.acervo.findMany({ where: { notionId: { not: null } } });
+  console.log('\n2) Quantidade de peças');
+  console.log(`   Notion: ${pages.length} | Banco: ${rows.length}`);
+  if (rows.length !== pages.length) problems++;
+
+  // 3) Classificações: valor a valor, Notion x banco
+  console.log('\n3) Classificações (Notion x banco)');
+  const FIELDS: [keyof typeof ACERVO, string][] = [
+    ['colecao', 'colecao'],
+    ['acervo', 'tags'],
+    ['periodo', 'periodo'],
+    ['material', 'material'],
+    ['tecnica', 'tecnica'],
+    ['doador', 'doador'],
+    ['estado', 'estadoConservacao'],
+  ];
+  for (const [key, field] of FIELDS) {
+    const label = ACERVO[key];
+    const type = getProp(props(pages[0]), label)?.type;
+    if (!type) {
+      problems++;
+      console.log(`   ⚠️ ${label}: coluna não encontrada no Notion`);
+      continue;
+    }
+    if (!['select', 'multi_select', 'status'].includes(type)) {
+      console.log(`   –  ${label}: tipo "${type}" (texto livre, não comparado)`);
+      continue;
+    }
+    const inNotion = new Map<string, number>();
+    for (const page of pages) {
+      for (const v of readValues(getProp(props(page), label))) inNotion.set(v, (inNotion.get(v) ?? 0) + 1);
+    }
+    const inDb = new Map<string, number>();
+    for (const row of rows) {
+      const text = (row as any)[field] as string | null;
+      if (!text) continue;
+      for (const v of text.split(', ')) inDb.set(v, (inDb.get(v) ?? 0) + 1);
+    }
+    const diffs = [...new Set([...inNotion.keys(), ...inDb.keys()])].filter((v) => inNotion.get(v) !== inDb.get(v));
+    if (diffs.length === 0) {
+      console.log(`   ✔ ${label}: ${inNotion.size} valores, todos conferem`);
+    } else {
+      problems++;
+      console.log(`   ⚠️ ${label}:`);
+      for (const v of diffs) console.log(`      "${v}": Notion ${inNotion.get(v) ?? 0} | banco ${inDb.get(v) ?? 0}`);
+    }
+  }
+
+  // 4) Independência: nenhuma mídia pode apontar para fora do servidor
+  console.log('\n4) Independência do Notion (mídias)');
+  const fotosExternas =
+    (await prisma.acervoMidia.count({ where: { url: { startsWith: 'http' } } })) +
+    (await prisma.acervo.count({ where: { imagem: { startsWith: 'http' } } }));
+  console.log(`   Fotos com link externo: ${fotosExternas} (esperado: 0)`);
+  if (fotosExternas > 0) problems++;
+
+  const modelosExternos = await prisma.acervo.count({ where: { modelo3d: { startsWith: 'http' } } });
+  console.log(`   Modelos 3D com link externo: ${modelosExternos} (esperado: 0)`);
+  if (modelosExternos > 0) problems++;
+
+  const videosExternos = await prisma.videoEspecial.findMany({
+    where: { video: { startsWith: 'http' } },
+    select: { titulo: true, video: true },
+  });
+  console.log(`   Vídeos com link externo: ${videosExternos.length}`);
+  for (const v of videosExternos) {
+    problems++;
+    console.log(`      ⚠️ "${v.titulo}" depende de ${new URL(v.video).hostname}`);
+  }
+
+  const semFotoNotion = pages.filter((page) => readFiles(getProp(props(page), ACERVO.arquivos)).length === 0).length;
+  const semFotoBanco = rows.filter((row) => !row.imagem).length;
+  console.log(`   Peças sem foto: Notion ${semFotoNotion} | banco ${semFotoBanco}`);
+  if (semFotoBanco > semFotoNotion) problems++;
+
+  console.log(problems === 0 ? '\n✅ Tudo confere.' : `\n⚠️ ${problems} ponto(s) para revisar.`);
+}
+
 // ---------- principal ----------
 async function main() {
   if (!process.env.NOTION_TOKEN) throw new Error('NOTION_TOKEN não configurado.');
+  if (CHECK) {
+    await check();
+    return;
+  }
   const adminId = await getAdminId();
   if (!TARGET || TARGET === 'acervo') await syncAcervo(adminId);
   if (!TARGET || TARGET === 'videos') await syncVideos(adminId);

@@ -1,6 +1,7 @@
 'use client';
 
 import { useAdmin } from '@/contexts/AdminContext';
+import { NOTION_MANAGED } from '@/lib/notionManaged';
 import { Edit, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import ReactPlayer from 'react-player';
@@ -11,7 +12,17 @@ interface VideoEspecial {
   titulo: string;
   video: string;
   descricao?: string;
+  tipo?: string;
+  thumbnail?: string | null;
+  creditos?: string | null;
+  creditosAdicionais?: string | null;
+  duracao?: string | null;
+  producao?: string | null;
 }
+
+// Tipos (coluna "tipo" do Notion) que NÃO aparecem na galeria de vídeos.
+// "banner" é o vídeo de capa do site, não um vídeo da galeria.
+const TIPOS_FORA_DA_GALERIA = ['banner'];
 
 export default function GallerySection() {
   const [items, setItems] = useState<VideoEspecial[]>([]);
@@ -19,11 +30,17 @@ export default function GallerySection() {
   const [showEditor, setShowEditor] = useState(false);
   const [editingItem, setEditingItem] = useState<VideoEspecial | null>(null);
   const { isAdmin, token } = useAdmin();
+  // Vídeos são editados no Notion: os botões só aparecem se NOTION_MANAGED for false.
+  const podeEditar = isAdmin && !NOTION_MANAGED;
 
   useEffect(() => {
     fetch('/api/videos')
       .then((res) => res.json())
-      .then((data) => setItems(data))
+      .then((data: VideoEspecial[]) =>
+        setItems(
+          data.filter((v) => !TIPOS_FORA_DA_GALERIA.includes(v.tipo ?? '')),
+        ),
+      )
       .catch(console.error)
       .finally(() => setLoading(false));
   }, []);
@@ -53,7 +70,7 @@ export default function GallerySection() {
     <div className="container mx-auto px-4 py-8">
       <div className="flex justify-between items-center mb-12">
         <h1 className="text-3xl font-bold">Galeria de Vídeos</h1>
-        {isAdmin && (
+        {podeEditar && (
           // biome-ignore lint/a11y/useButtonType: <explanation>
           <button
             onClick={() => {
@@ -93,9 +110,32 @@ export default function GallerySection() {
                   {item.descricao}
                 </p>
               )}
+              {item.duracao && (
+                <p className="text-xs text-gray-500 mt-1">
+                  Duração: {item.duracao}
+                </p>
+              )}
+              {item.producao && (
+                <p className="text-xs text-gray-500 line-clamp-2">
+                  Produção: {item.producao}
+                </p>
+              )}
+              {(item.creditos || item.creditosAdicionais) && (
+                <p
+                  className="text-xs text-gray-500 line-clamp-2"
+                  title={[item.creditos, item.creditosAdicionais]
+                    .filter(Boolean)
+                    .join(' · ')}
+                >
+                  Créditos:{' '}
+                  {[item.creditos, item.creditosAdicionais]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              )}
             </div>
 
-            {isAdmin && (
+            {podeEditar && (
               <div className="absolute top-2 right-2 flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity z-10">
                 {/* biome-ignore lint/a11y/useButtonType: <explanation> */}
                 <button
