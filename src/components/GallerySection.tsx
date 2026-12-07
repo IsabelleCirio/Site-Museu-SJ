@@ -1,8 +1,8 @@
 'use client';
 
 import { useAdmin } from '@/contexts/AdminContext';
-import { NOTION_MANAGED } from '@/lib/notionManaged';
 import {
+  Box,
   ChevronLeft,
   ChevronRight,
   Edit,
@@ -10,11 +10,22 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import Image from 'next/image';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import ColecaoSelector from './ColecaoSelector';
 import ItemEditor from './ItemEditor';
 import MediaCarousel from './MediaCarousel';
+
+// O visualizador 3D usa three.js: só é carregado quando alguém abre o modelo.
+const ModelViewer = dynamic(() => import('./ModelViewer'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-96 items-center justify-center rounded-lg bg-gray-100 text-gray-600">
+      Carregando visualizador 3D…
+    </div>
+  ),
+});
 
 interface Item {
   id: number;
@@ -22,6 +33,7 @@ interface Item {
   text: string;
   descricao?: string;
   colecao?: string | null;
+  tags?: string | null;
 }
 
 interface AcervoItem {
@@ -60,6 +72,7 @@ interface AcervoItem {
   imagemCapa?: string;
   fotosAdicionais?: string;
   midias?: Media[];
+  modelo3d?: string | null;
 
   textosDrive?: string;
   linkDrive?: string;
@@ -88,6 +101,7 @@ interface ItemWithImages extends Item {
 export default function GallerySection() {
   const [items, setItems] = useState<ItemWithImages[]>([]);
   const [colecaoFilter, setColecaoFilter] = useState<string>('');
+  const [acervoFilter, setAcervoFilter] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showEditor, setShowEditor] = useState(false);
@@ -95,8 +109,26 @@ export default function GallerySection() {
   const [viewingItem, setViewingItem] = useState<AcervoItem | null>(null);
   const [showCarousel, setShowCarousel] = useState(false);
   const { isAdmin, token } = useAdmin();
-  // Acervo é editado no Notion: os botões de editar só aparecem se NOTION_MANAGED for false.
-  const podeEditar = isAdmin && !NOTION_MANAGED;
+  const podeEditar = isAdmin;
+  // Posição da foto exibida em destaque no modal (as outras ficam nas miniaturas).
+  const [imagemSelecionada, setImagemSelecionada] = useState(0);
+  // Alterna, no modal, entre as fotos e o modelo 3D da peça.
+  const [mostrar3D, setMostrar3D] = useState(false);
+
+  // Sugestões do filtro "Acervo": cada valor da coluna Acervo (tags), uma vez só.
+  const opcoesAcervo = useMemo(() => {
+    const unicas = new Map<string, string>();
+    for (const it of items) {
+      for (const parte of (it.tags || '').split(',')) {
+        const nome = parte.trim();
+        const chave = nome.toLowerCase();
+        if (nome && !unicas.has(chave)) unicas.set(chave, nome);
+      }
+    }
+    return Array.from(unicas.values()).sort((a, b) =>
+      a.localeCompare(b, 'pt-BR'),
+    );
+  }, [items]);
 
   useEffect(() => {
     const fetchItems = async () => {
@@ -137,6 +169,7 @@ export default function GallerySection() {
                 text: acervo.titulo,
                 descricao: acervo.descricao,
                 colecao: acervo.colecao || null,
+                tags: acervo.tags || null,
                 allImages,
                 totalMedias,
                 currentImageIndex: 0,
@@ -152,6 +185,7 @@ export default function GallerySection() {
                 text: acervo.titulo,
                 descricao: acervo.descricao,
                 colecao: acervo.colecao || null,
+                tags: acervo.tags || null,
                 allImages: [acervo.imagem || acervo.imagemCapa || ''].filter(Boolean) as string[],
                 totalMedias: 1,
                 currentImageIndex: 0,
@@ -215,6 +249,8 @@ export default function GallerySection() {
         }
 
         setViewingItem({ ...itemCompleto, midias });
+        setImagemSelecionada(0);
+        setMostrar3D(false);
         setShowCarousel(true);
       }
     } catch (error) {
@@ -306,6 +342,22 @@ export default function GallerySection() {
     );
   };
 
+  // A peça pode ter vários valores ("A, B, C"): compara um a um.
+  const combina = (valor: string | null | undefined, filtro: string) => {
+    const f = filtro.trim().toLowerCase();
+    if (!f) return true;
+    return (valor || '')
+      .split(',')
+      .some((v) => v.trim().toLowerCase().includes(f));
+  };
+
+  // Os dois filtros funcionam juntos (E): com os dois preenchidos, a peça precisa
+  // atender aos dois; com só um preenchido, vale só aquele.
+  const itensFiltrados = items.filter(
+    (it) =>
+      combina(it.colecao, colecaoFilter) && combina(it.tags, acervoFilter),
+  );
+
   if (loading) {
     return (
       <div className="flex justify-center items-center h-64">
@@ -324,9 +376,39 @@ export default function GallerySection() {
 
   return (
     <div className="container mx-auto px-4 py-8">
-      <div className="mb-8">
-        <h1 className="text-gray-950">Filtrar por coleção</h1>
-        <ColecaoSelector value={colecaoFilter} onChange={setColecaoFilter} />
+      <div className="mb-8 space-y-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div>
+            <h1 className="text-gray-950">Filtrar por coleção</h1>
+            <ColecaoSelector
+              value={colecaoFilter}
+              onChange={setColecaoFilter}
+            />
+          </div>
+          <div>
+            <h1 className="text-gray-950">Filtrar por acervo</h1>
+            <ColecaoSelector
+              id="acervo"
+              label="Acervo"
+              placeholder="Digite o nome do acervo ou selecione um existente"
+              options={opcoesAcervo}
+              value={acervoFilter}
+              onChange={setAcervoFilter}
+            />
+          </div>
+        </div>
+        {(colecaoFilter || acervoFilter) && (
+          <button
+            type="button"
+            onClick={() => {
+              setColecaoFilter('');
+              setAcervoFilter('');
+            }}
+            className="text-sm text-blue-700 underline hover:text-blue-900"
+          >
+            Limpar filtros
+          </button>
+        )}
       </div>
       <div className="flex justify-between items-center mb-12">
         <div>
@@ -348,6 +430,12 @@ export default function GallerySection() {
           </button>
         )}
       </div>
+
+      {items.length > 0 && itensFiltrados.length === 0 && (
+        <p className="mb-6 text-gray-600">
+          Nenhum item encontrado com os filtros escolhidos.
+        </p>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-8">
         {items.length === 0 ? (
@@ -375,16 +463,7 @@ export default function GallerySection() {
             </div>
           </div>
         ) : (
-          items
-            .filter((it) => {
-              const filtro = colecaoFilter.trim().toLowerCase();
-              if (!filtro) return true;
-              // A peça pode ter várias coleções ("A, B, C"): compara uma a uma,
-              // para o filtro não casar com pedaços que atravessam a vírgula.
-              return (it.colecao || '')
-                .split(',')
-                .some((c) => c.trim().toLowerCase().includes(filtro));
-            })
+          itensFiltrados
             .map((item) => {
               const currentImage = item.allImages[item.currentImageIndex];
               const hasMultipleImages = item.allImages.length > 1;
@@ -526,9 +605,24 @@ export default function GallerySection() {
         const imageMedias = (viewingItem.midias || []).filter(
           (m) => m.tipo === 'imagem',
         );
+        // Modelo 3D da peça: arquivo .glb (modelo3d) e/ou incorporações (iframe).
+        const iframeMedias = (viewingItem.midias || []).filter(
+          (m) => m.tipo === 'iframe',
+        );
+        const tem3D = Boolean(viewingItem.modelo3d) || iframeMedias.length > 0;
+        const indiceAtual = Math.min(
+          imagemSelecionada,
+          Math.max(imageMedias.length - 1, 0),
+        );
         const mainImageUrl =
-          imageMedias[0]?.url || viewingItem.imagemCapa || viewingItem.imagem || '';
-        const otherImages = imageMedias.slice(1);
+          imageMedias[indiceAtual]?.url ||
+          viewingItem.imagemCapa ||
+          viewingItem.imagem ||
+          '';
+        const irParaFoto = (delta: number) =>
+          setImagemSelecionada(
+            (indiceAtual + delta + imageMedias.length) % imageMedias.length,
+          );
 
         return (
           <div
@@ -585,17 +679,119 @@ export default function GallerySection() {
 
               {/* Conteúdo Principal */}
               <div className="p-6 space-y-6">
-                {/* Imagem Principal */}
-                {mainImageUrl && (
-                  <div className="rounded-lg overflow-hidden bg-gray-100 border border-gray-200">
-                    <Image
-                      src={mainImageUrl}
-                      alt={viewingItem.titulo}
-                      width={800}
-                      height={500}
-                      className="w-full h-auto object-contain max-h-96"
-                      unoptimized
-                    />
+                {/* Imagem Principal / Modelo 3D */}
+                {(mainImageUrl || tem3D) && (
+                  <div className="space-y-3">
+                    {tem3D && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setMostrar3D((v) => !v)}
+                          className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"
+                        >
+                          {mostrar3D ? (
+                            <>
+                              <ImageIcon size={16} /> Ver fotos
+                            </>
+                          ) : (
+                            <>
+                              <Box size={16} /> Ver modelo 3D
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+
+                    {tem3D && mostrar3D && (
+                      <div className="space-y-3">
+                        {viewingItem.modelo3d && (
+                          <ModelViewer
+                            src={viewingItem.modelo3d}
+                            title={viewingItem.titulo}
+                          />
+                        )}
+                        {iframeMedias.map((media) => (
+                          <iframe
+                            key={media.id || media.url}
+                            src={media.url}
+                            title={
+                              media.titulo ||
+                              `Modelo 3D de ${viewingItem.titulo}`
+                            }
+                            className="h-96 w-full rounded-lg border border-gray-200 bg-gray-100"
+                            allow="fullscreen; xr-spatial-tracking"
+                            allowFullScreen
+                            loading="lazy"
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {!(tem3D && mostrar3D) && mainImageUrl && (
+                      <div className="space-y-2">
+                        <div className="relative rounded-lg overflow-hidden bg-gray-100 border border-gray-200">
+                          <Image
+                            src={mainImageUrl}
+                            alt={viewingItem.titulo}
+                            width={800}
+                            height={500}
+                            className="w-full h-auto object-contain max-h-96"
+                            unoptimized
+                          />
+                          {imageMedias.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => irParaFoto(-1)}
+                                aria-label="Foto anterior"
+                                className="absolute left-2 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center rounded-full bg-black/50 hover:bg-black/70 text-white text-2xl"
+                              >
+                                ‹
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => irParaFoto(1)}
+                                aria-label="Próxima foto"
+                                className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center rounded-full bg-black/50 hover:bg-black/70 text-white text-2xl"
+                              >
+                                ›
+                              </button>
+                              <span className="absolute bottom-2 right-2 bg-black/60 text-white text-xs px-2 py-1 rounded">
+                                {indiceAtual + 1} / {imageMedias.length}
+                              </span>
+                            </>
+                          )}
+                        </div>
+
+                        {imageMedias.length > 1 && (
+                          <div className="flex gap-2 overflow-x-auto pb-1">
+                            {imageMedias.map((media, index) => (
+                              <button
+                                type="button"
+                                key={media.id || media.url}
+                                onClick={() => setImagemSelecionada(index)}
+                                aria-label={`Ver foto ${index + 1}`}
+                                aria-current={index === indiceAtual}
+                                className={`shrink-0 overflow-hidden rounded-md border-2 transition-all ${
+                                  index === indiceAtual
+                                    ? 'border-blue-500 ring-2 ring-blue-300'
+                                    : 'border-gray-200 hover:border-blue-400'
+                                }`}
+                              >
+                                <Image
+                                  src={media.url}
+                                  alt={media.titulo || `Foto ${index + 1} do item`}
+                                  width={96}
+                                  height={96}
+                                  className="w-20 h-20 object-cover"
+                                  unoptimized
+                                />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -748,31 +944,6 @@ export default function GallerySection() {
                   </div>
                 )}
 
-                {/* Outras Imagens */}
-                {otherImages.length > 0 && (
-                  <div>
-                    <h3 className="font-semibold text-lg text-gray-800 mb-4">
-                      Galeria adicional ({otherImages.length})
-                    </h3>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-                      {otherImages.map((media) => (
-                        <div
-                          key={media.id || media.url}
-                          className="overflow-hidden rounded-lg border-2 border-gray-200 hover:border-blue-400 transition-all"
-                        >
-                          <Image
-                            src={media.url}
-                            alt={media.titulo || 'Imagem adicional do item'}
-                            width={200}
-                            height={200}
-                            className="w-full h-40 object-cover hover:scale-105 transition-transform"
-                            unoptimized
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </div>
 
               {/* Footer com Botão Fechar */}

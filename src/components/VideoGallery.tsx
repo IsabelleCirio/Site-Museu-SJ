@@ -1,7 +1,6 @@
 'use client';
 
 import { useAdmin } from '@/contexts/AdminContext';
-import { NOTION_MANAGED } from '@/lib/notionManaged';
 import { Edit, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import ReactPlayer from 'react-player';
@@ -16,8 +15,6 @@ interface VideoEspecial {
   thumbnail?: string | null;
   creditos?: string | null;
   creditosAdicionais?: string | null;
-  duracao?: string | null;
-  producao?: string | null;
 }
 
 // Tipos (coluna "tipo" do Notion) que NÃO aparecem na galeria de vídeos.
@@ -30,8 +27,7 @@ export default function GallerySection() {
   const [showEditor, setShowEditor] = useState(false);
   const [editingItem, setEditingItem] = useState<VideoEspecial | null>(null);
   const { isAdmin, token } = useAdmin();
-  // Vídeos são editados no Notion: os botões só aparecem se NOTION_MANAGED for false.
-  const podeEditar = isAdmin && !NOTION_MANAGED;
+  const podeEditar = isAdmin;
 
   useEffect(() => {
     fetch('/api/videos')
@@ -106,31 +102,16 @@ export default function GallerySection() {
             <div className="p-4">
               <h3 className="font-bold truncate">{item.titulo}</h3>
               {item.descricao && (
-                <p className="text-xs text-gray-500 line-clamp-2">
+                <p className="text-xs text-gray-500 whitespace-pre-line">
                   {item.descricao}
                 </p>
               )}
-              {item.duracao && (
-                <p className="text-xs text-gray-500 mt-1">
-                  Duração: {item.duracao}
-                </p>
-              )}
-              {item.producao && (
-                <p className="text-xs text-gray-500 line-clamp-2">
-                  Produção: {item.producao}
-                </p>
-              )}
-              {(item.creditos || item.creditosAdicionais) && (
-                <p
-                  className="text-xs text-gray-500 line-clamp-2"
-                  title={[item.creditos, item.creditosAdicionais]
+              {(item.creditos) && (
+                <p className="text-xs text-gray-500 mt-2 whitespace-pre-line">
+                  <span className="font-semibold">Créditos:</span>{' '}
+                  {[item.creditos]
                     .filter(Boolean)
-                    .join(' · ')}
-                >
-                  Créditos:{' '}
-                  {[item.creditos, item.creditosAdicionais]
-                    .filter(Boolean)
-                    .join(' · ')}
+                    .join('\n')}
                 </p>
               )}
             </div>

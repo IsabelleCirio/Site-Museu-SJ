@@ -1,37 +1,53 @@
-import crypto from 'node:crypto'; // Módulo nativo do Node.js
+/**
+ * src/lib/fileUtils.ts
+ *
+ * Arquivos enviados pelo painel (hoje, os vídeos) ficam no volume `uploads_data`
+ * do Docker, junto com as mídias importadas do Notion, e são servidos pela rota
+ * /media. Assim não se perdem quando o container é recriado, e funcionam em
+ * produção (o Next não serve arquivos novos colocados em public/ depois do build).
+ */
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+
+const MEDIA_DIR = path.resolve(
+  process.env.MEDIA_DIR ?? path.join(process.cwd(), 'uploads', 'notion'),
+);
 
 export async function saveLocalFile(
   file: File,
   folder: string,
 ): Promise<string> {
-  const bytes = await file.arrayBuffer();
-  const buffer = Buffer.from(bytes);
+  const buffer = Buffer.from(await file.arrayBuffer());
 
-  // Gera um ID único sem precisar instalar bibliotecas externas
-  const uniqueId = crypto.randomUUID();
+  const pasta = folder.replace(/[^a-zA-Z0-9_-]/g, '');
+  const nome = path.basename(file.name).replace(/[^\w.\-]+/g, '-');
+  const fileName = `${crypto.randomUUID()}-${nome}`;
 
-  const fileName = `${uniqueId}-${file.name.replace(/\s/g, '-')}`;
-  const uploadDir = path.join(process.cwd(), 'public', 'uploads', folder);
+  const dir = path.join(MEDIA_DIR, pasta);
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, fileName), buffer);
 
-  try {
-    await fs.access(uploadDir);
-  } catch {
-    await fs.mkdir(uploadDir, { recursive: true });
-  }
-
-  const filePath = path.join(uploadDir, fileName);
-  await fs.writeFile(filePath, buffer);
-
-  return `/uploads/${folder}/${fileName}`;
+  return `/media/${pasta}/${fileName}`;
 }
 
 export async function deleteLocalFile(fileUrl: string) {
   if (!fileUrl) return;
-  // Removemos possíveis query params e garantimos o caminho
   const cleanUrl = fileUrl.split('?')[0];
-  const filePath = path.join(process.cwd(), 'public', cleanUrl);
+
+  let filePath: string;
+  if (cleanUrl.startsWith('/media/')) {
+    // Arquivo do volume (enviado pelo painel ou importado do Notion).
+    filePath = path.resolve(MEDIA_DIR, cleanUrl.slice('/media/'.length));
+    if (!filePath.startsWith(MEDIA_DIR + path.sep)) return;
+  } else if (cleanUrl.startsWith('/uploads/')) {
+    // Arquivos antigos, gravados em public/ antes desta mudança.
+    const publicDir = path.resolve(process.cwd(), 'public');
+    filePath = path.resolve(publicDir, cleanUrl.slice(1));
+    if (!filePath.startsWith(publicDir + path.sep)) return;
+  } else {
+    return; // link externo ou outro formato: não apaga nada
+  }
 
   try {
     await fs.unlink(filePath);

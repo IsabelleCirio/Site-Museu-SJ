@@ -5,7 +5,10 @@
  * Substitui o fluxo "CSV -> import-acervo.ts": a fonte passa a ser o Notion.
  *
  * Uso:
- *   npm run sync-notion              # acervo + vídeos
+ *   npm run sync-notion              # IMPORTA o que ainda não está no banco (acervo + vídeos).
+ *       # O que já foi importado não é tocado: edições feitas no painel são preservadas.
+ *   npm run sync-notion -- --update  # sobrescreve com o Notion o que já está no banco
+ *       # (apaga as edições do painel nas peças e vídeos que vieram do Notion)
  *   npm run sync-notion -- acervo    # só o acervo
  *   npm run sync-notion -- videos    # só os vídeos
  *   npm run sync-notion -- --force   # baixa as imagens de novo
@@ -41,6 +44,7 @@ const prisma = new PrismaClient();
 const FORCE = process.argv.includes('--force');
 const CLEAN_LEGACY = process.argv.includes('--clean-legacy');
 const CHECK = process.argv.includes('--check');
+const UPDATE = process.argv.includes('--update');
 const TARGET = process.argv.slice(2).find((a) => !a.startsWith('--'));
 
 const MEDIA_DIR = path.resolve(process.env.MEDIA_DIR ?? path.join(process.cwd(), 'uploads', 'notion'));
@@ -372,6 +376,7 @@ async function syncAcervo(adminId: number) {
 
   const seen: string[] = [];
   let ok = 0;
+  let kept = 0;
   let skipped = 0;
   let failed = 0;
 
@@ -384,6 +389,35 @@ async function syncAcervo(adminId: number) {
       if (!titulo) {
         skipped++;
         continue;
+      }
+
+      // Modo padrão (importação): o que já está no banco não é tocado, para não
+      // sobrescrever edições feitas pelo painel. Use --update para sobrescrever.
+      if (!UPDATE) {
+        const jaImportada = await prisma.acervo.findUnique({
+          where: { notionId: page.id },
+          select: { id: true },
+        });
+        if (jaImportada) {
+          seen.push(page.id);
+          kept++;
+          continue;
+        }
+        // Peça antiga (do CSV) com o mesmo nº de inventário: só registra o vínculo
+        // com o Notion, mantendo os dados que já estão no banco.
+        const inventario = readText(prop('inventario'));
+        if (inventario) {
+          const antiga = await prisma.acervo.findFirst({
+            where: { numeroInventario: inventario, notionId: null },
+            select: { id: true },
+          });
+          if (antiga) {
+            await prisma.acervo.update({ where: { id: antiga.id }, data: { notionId: page.id } });
+            seen.push(page.id);
+            kept++;
+            continue;
+          }
+        }
       }
 
       console.log(`  [${index + 1}/${pages.length}] ${titulo}`);
@@ -399,15 +433,15 @@ async function syncAcervo(adminId: number) {
           console.warn(`  ⚠️ imagem de "${titulo}" falhou:`, errMsg(err));
         }
       }
-      const lista = [...imagens];
+      const lista = Array.from(imagens);
       const imagem = lista[0] ?? null;
 
       const { cidadeOrigem, estadoOrigem, paisOrigem } = parseLocalOrigem(readText(prop('local')));
       const { altura, largura, profundidade } = parseDimensoes(readText(prop('dimensoes')));
 
-      // O banco é um espelho do Notion: tudo que está mapeado é regravado a cada
-      // sincronização. Os campos opcionais (descricao, artista, localizacao,
-      // formaAquisicao e modelo3d) só são gravados se a coluna existir no Notion.
+      // Peça nova (ou modo --update): tudo que está mapeado vem do Notion. Os campos
+      // opcionais (descricao, artista, localizacao, formaAquisicao e modelo3d) só
+      // são gravados se a coluna existir no Notion.
       const data = {
         titulo,
         nome: titulo,
@@ -482,11 +516,14 @@ async function syncAcervo(adminId: number) {
     }
   }
 
-  // Peças removidas do Notion ficam inativas (não são apagadas do banco).
-  const off = await prisma.acervo.updateMany({
-    where: { notionId: { not: null, notIn: seen } },
-    data: { ativo: false },
-  });
+  // Só no modo --update: peças removidas do Notion ficam inativas (não são apagadas).
+  let off = { count: 0 };
+  if (UPDATE) {
+    off = await prisma.acervo.updateMany({
+      where: { notionId: { not: null, notIn: seen } },
+      data: { ativo: false },
+    });
+  }
 
   let legacyOff = 0;
   if (CLEAN_LEGACY && failed === 0) {
@@ -494,7 +531,7 @@ async function syncAcervo(adminId: number) {
   }
 
   console.log(
-    `✅ Acervo: ${ok} sincronizadas, ${skipped} sem nome, ${failed} com erro, ${off.count} desativadas` +
+    `✅ Acervo: ${ok} ${UPDATE ? 'atualizadas' : 'importadas'}, ${kept} já estavam no banco (mantidas), ${skipped} sem nome, ${failed} com erro, ${off.count} desativadas` +
       (CLEAN_LEGACY ? `, ${legacyOff} antigas desativadas.` : '.'),
   );
 }
@@ -513,6 +550,7 @@ async function syncVideos(adminId: number) {
 
   const seen: string[] = [];
   let ok = 0;
+  let kept = 0;
   let skipped = 0;
   let failed = 0;
 
@@ -522,6 +560,17 @@ async function syncVideos(adminId: number) {
 
     try {
       const titulo = readText(prop('titulo'));
+      if (titulo && !UPDATE) {
+        const jaImportado = await prisma.videoEspecial.findUnique({
+          where: { notionId: page.id },
+          select: { id: true },
+        });
+        if (jaImportado) {
+          seen.push(page.id);
+          kept++;
+          continue;
+        }
+      }
       const video = await resolveVideo(prop('arquivo'), prop('url'));
       if (!titulo || !video) {
         skipped++;
@@ -559,10 +608,13 @@ async function syncVideos(adminId: number) {
     }
   }
 
-  const off = await prisma.videoEspecial.updateMany({
-    where: { notionId: { not: null, notIn: seen } },
-    data: { ativo: false },
-  });
+  let off = { count: 0 };
+  if (UPDATE) {
+    off = await prisma.videoEspecial.updateMany({
+      where: { notionId: { not: null, notIn: seen } },
+      data: { ativo: false },
+    });
+  }
 
   let legacyOff = 0;
   if (CLEAN_LEGACY && failed === 0) {
@@ -570,7 +622,7 @@ async function syncVideos(adminId: number) {
   }
 
   console.log(
-    `✅ Vídeos: ${ok} sincronizados, ${skipped} incompletos, ${failed} com erro, ${off.count} desativados` +
+    `✅ Vídeos: ${ok} ${UPDATE ? 'atualizados' : 'importados'}, ${kept} já estavam no banco (mantidos), ${skipped} incompletos, ${failed} com erro, ${off.count} desativados` +
       (CLEAN_LEGACY ? `, ${legacyOff} antigos desativados.` : '.'),
   );
 }
@@ -642,7 +694,7 @@ async function check() {
       if (!text) continue;
       for (const v of text.split(', ')) inDb.set(v, (inDb.get(v) ?? 0) + 1);
     }
-    const diffs = [...new Set([...inNotion.keys(), ...inDb.keys()])].filter((v) => inNotion.get(v) !== inDb.get(v));
+    const diffs = Array.from(new Set(Array.from(inNotion.keys()).concat(Array.from(inDb.keys())))).filter((v) => inNotion.get(v) !== inDb.get(v));
     if (diffs.length === 0) {
       console.log(`   ✔ ${label}: ${inNotion.size} valores, todos conferem`);
     } else {

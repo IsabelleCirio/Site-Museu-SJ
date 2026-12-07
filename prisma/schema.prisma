@@ -76,7 +76,7 @@ model Acervo {
   formaAquisicao    String?
   estadoConservacao String?
   imagemCapa        String?
-  modelo3d  String?  @db.Text
+  modelo3d          String?  @db.Text
   notionId          String?  @unique
 
   usuario Usuario @relation(fields: [usuarioId], references: [id])

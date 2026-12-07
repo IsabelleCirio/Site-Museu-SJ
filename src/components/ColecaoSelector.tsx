@@ -6,19 +6,32 @@ import { useEffect, useState } from 'react';
 interface ColecaoSelectorProps {
   value: string;
   onChange: (value: string) => void;
+  /** Sugestões prontas. Se omitido, busca as coleções em /api/colecoes. */
+  options?: string[];
+  label?: string;
+  placeholder?: string;
+  id?: string;
 }
 
 export default function ColecaoSelector({
   value,
   onChange,
+  options,
+  label = 'Coleção',
+  placeholder = 'Digite o nome da coleção ou selecione uma existente',
+  id = 'colecao',
 }: ColecaoSelectorProps) {
-  const [colecoes, setColecoes] = useState<string[]>([]);
+  const [colecoes, setColecoes] = useState<string[]>(options ?? []);
   const [showDropdown, setShowDropdown] = useState(false);
   const [filteredColecoes, setFilteredColecoes] = useState<string[]>([]);
 
   useEffect(() => {
-    fetchColecoes();
-  }, []);
+    if (options) {
+      setColecoes(options);
+    } else {
+      fetchColecoes();
+    }
+  }, [options]);
 
   useEffect(() => {
     if (value.trim() === '') {
@@ -72,23 +85,23 @@ export default function ColecaoSelector({
       <div className="flex items-center gap-3 mb-4">
         <Tag size={20} className="text-muted-foreground" />
         <label
-          htmlFor="colecao"
+          htmlFor={id}
           className="text-base font-semibold text-card-foreground"
         >
-          Coleção
+          {label}
         </label>
       </div>
 
       <div className="relative">
         <input
           type="text"
-          id="colecao"
+          id={id}
           value={value}
           onChange={handleInputChange}
           onFocus={handleInputFocus}
           onBlur={handleInputBlur}
           className="w-full px-4 py-4 text-card-foreground bg-background border border-input rounded focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent transition-all"
-          placeholder="Digite o nome da coleção ou selecione uma existente"
+          placeholder={placeholder}
         />
 
         {showDropdown && filteredColecoes.length > 0 && (
